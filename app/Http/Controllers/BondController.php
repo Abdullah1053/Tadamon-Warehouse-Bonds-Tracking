@@ -596,4 +596,171 @@ class BondController extends Controller
             ], 500);
         }
     }
+
+    /**
+     * Render the single-page Bond Inspection view.
+     */
+    public function inspect(Request $request)
+    {
+        return view('bonds.inspect', [
+            'initialSerial' => trim((string) $request->query('serial', '')),
+            'initialBondId' => $request->query('bond_id'),
+        ]);
+    }
+
+    /**
+     * Lookup a bond by ID or serial number, returning its details, stack info, and related bonds.
+     */
+    public function inspectLookup(Request $request)
+    {
+        $bondId = $request->query('bond_id');
+        $serial = trim((string) $request->query('serial', ''));
+
+        $matches = collect();
+        $selectedBond = null;
+
+        if ($bondId) {
+            $selectedBond = Bond::with(['items', 'stack'])->find($bondId);
+            if ($selectedBond) {
+                $matches = collect([$selectedBond]);
+            }
+        } elseif ($serial !== '') {
+            $query = Bond::with(['items', 'stack']);
+
+            if (ctype_digit($serial)) {
+                $numericSerial = (int) $serial;
+                $castType = DB::getDriverName() === 'sqlite' ? 'INTEGER' : 'UNSIGNED';
+
+                $query->where(function ($q) use ($serial, $numericSerial, $castType) {
+                    $q->where('bond_serial', $serial);
+                    if ($castType === 'UNSIGNED') {
+                        $q->orWhereRaw("bond_serial REGEXP '^[0-9]+$' AND CAST(bond_serial AS UNSIGNED) = ?", [$numericSerial]);
+                    } else {
+                        $q->orWhereRaw("bond_serial GLOB '[0-9]*' AND bond_serial != '' AND CAST(bond_serial AS INTEGER) = ?", [$numericSerial]);
+                    }
+                });
+            } else {
+                $query->where('bond_serial', $serial);
+            }
+
+            $matches = $query->orderBy('id')->get();
+            $selectedBond = $matches->first();
+        } else {
+            return response()->json([
+                'found' => false,
+                'message' => 'يرجى إدخال رقم السند للبحث.',
+            ], 422);
+        }
+
+        if (!$selectedBond) {
+            return response()->json([
+                'found' => false,
+                'message' => 'لم يتم العثور على سند بهذا الرقم: ' . ($serial ?: $bondId),
+            ]);
+        }
+
+        // Fetch related bonds: all bonds in the same stack, or nearby unassigned bonds
+        if ($selectedBond->stack_id) {
+            $relatedCollection = Bond::where('stack_id', $selectedBond->stack_id)
+                ->withCount('items')
+                ->get()
+                ->sortBy(function ($b) {
+                    return is_numeric($b->bond_serial) ? (int) $b->bond_serial : PHP_INT_MAX;
+                })
+                ->values();
+        } else {
+            $relatedCollection = collect();
+            if (ctype_digit((string) $selectedBond->bond_serial)) {
+                $num = (int) $selectedBond->bond_serial;
+                $castType = DB::getDriverName() === 'sqlite' ? 'INTEGER' : 'UNSIGNED';
+                $q = Bond::whereNull('stack_id')->withCount('items');
+                if ($castType === 'UNSIGNED') {
+                    $q->whereRaw("bond_serial REGEXP '^[0-9]+$' AND CAST(bond_serial AS UNSIGNED) BETWEEN ? AND ?", [max(0, $num - 25), $num + 25]);
+                } else {
+                    $q->whereRaw("bond_serial GLOB '[0-9]*' AND bond_serial != '' AND CAST(bond_serial AS INTEGER) BETWEEN ? AND ?", [max(0, $num - 25), $num + 25]);
+                }
+                $relatedCollection = $q->get()->sortBy(fn($b) => (int) $b->bond_serial)->values();
+            }
+        }
+
+        // Check if bond's serial falls within a stack range (useful if unassigned or mismatched)
+        $expectedStack = null;
+        if (ctype_digit((string) $selectedBond->bond_serial)) {
+            $num = (int) $selectedBond->bond_serial;
+            $expectedStack = Stack::where('start_serial', '<=', $num)
+                ->where('end_serial', '>=', $num)
+                ->first();
+        }
+
+        $stackData = null;
+        if ($selectedBond->stack) {
+            $stack = $selectedBond->stack;
+            $stackData = [
+                'id' => $stack->id,
+                'stack_name' => $stack->stack_name,
+                'start_serial' => $stack->start_serial,
+                'end_serial' => $stack->end_serial,
+                'stats' => [
+                    'total' => $relatedCollection->count(),
+                    'normal' => $relatedCollection->filter(fn($b) => $b->status === 'normal')->count(),
+                    'cancelled' => $relatedCollection->filter(fn($b) => $b->status === 'cancelled')->count(),
+                    'missing' => $relatedCollection->filter(fn($b) => $b->status === 'missing')->count(),
+                    'with_image' => $relatedCollection->filter(fn($b) => $b->hasImage())->count(),
+                ],
+            ];
+        }
+
+        return response()->json([
+            'found' => true,
+            'matches' => $matches->map(fn($b) => [
+                'id' => $b->id,
+                'bond_serial' => $b->bond_serial,
+                'type' => $b->type ?? Bond::TYPE_RECEIPT,
+                'type_label' => $b->type_label,
+                'status' => $b->status,
+                'status_label' => $b->status_label,
+            ])->values(),
+            'bond' => [
+                'id' => $selectedBond->id,
+                'bond_serial' => $selectedBond->bond_serial,
+                'type' => $selectedBond->type ?? Bond::TYPE_RECEIPT,
+                'type_label' => $selectedBond->type_label,
+                'status' => $selectedBond->status,
+                'status_label' => $selectedBond->status_label,
+                'date' => $selectedBond->date,
+                'operation_name' => $selectedBond->operation_name,
+                'received_from' => $selectedBond->received_from,
+                'car_number' => $selectedBond->car_number,
+                'note' => $selectedBond->note,
+                'has_image' => $selectedBond->hasImage(),
+                'image_url' => $selectedBond->image_url,
+                'items' => $selectedBond->items->map(fn($item) => [
+                    'id' => $item->id,
+                    'item_description' => $item->item_description,
+                    'quantity' => $item->quantity,
+                ])->values(),
+            ],
+            'stack' => $stackData,
+            'expected_stack' => $expectedStack ? [
+                'id' => $expectedStack->id,
+                'stack_name' => $expectedStack->stack_name,
+                'start_serial' => $expectedStack->start_serial,
+                'end_serial' => $expectedStack->end_serial,
+            ] : null,
+            'related_bonds' => $relatedCollection->map(fn($b) => [
+                'id' => $b->id,
+                'bond_serial' => $b->bond_serial,
+                'type' => $b->type ?? Bond::TYPE_RECEIPT,
+                'type_label' => $b->type_label,
+                'status' => $b->status,
+                'status_label' => $b->status_label,
+                'date' => $b->date,
+                'received_from' => $b->received_from,
+                'operation_name' => $b->operation_name,
+                'items_count' => $b->items_count ?? 0,
+                'has_image' => $b->hasImage(),
+                'is_current' => $b->id === $selectedBond->id,
+            ])->values(),
+        ]);
+    }
 }

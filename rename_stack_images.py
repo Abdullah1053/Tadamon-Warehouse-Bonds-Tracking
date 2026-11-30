@@ -121,27 +121,46 @@ def parse_sql_data(sql_path, folder_identifier):
 
     bonds_text = sql_text[bonds_section_start:bonds_section_end]
 
-    # Supports both:
+    # Supports:
     # 11 cols: (id, stack_id, serial, date, op, recv, car, note, is_missing, c_at, u_at)
     # 12 cols: (id, stack_id, serial, date, op, recv, car, note, bond_link, is_missing, c_at, u_at)
+    # 13 cols: (id, stack_id, type, serial, date, op, recv, car, note, bond_link, is_missing, c_at, u_at)
     pattern = re.compile(
-        r"\(\s*(\d+)\s*,\s*(\d+)\s*,\s*'([^']*)'\s*,\s*'([^']*)'\s*,\s*'([^']*)'\s*,\s*'([^']*)'\s*,\s*(NULL|'(?:[^'\\]|\\.)*')\s*,\s*(NULL|'(?:[^'\\]|\\.)*')\s*,\s*(?:(NULL|'(?:[^'\\]|\\.)*')\s*,\s*)?(\d+)\s*,\s*(NULL|'[^']*')\s*,\s*(NULL|'[^']*')\s*\)",
+        r"\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(?:'([^']*)'\s*,\s*)?'([^']*)'\s*,\s*'([^']*)'\s*,\s*'([^']*)'\s*,\s*'([^']*)'\s*,\s*(NULL|'(?:[^'\\]|\\.)*')\s*,\s*(NULL|'(?:[^'\\]|\\.)*')\s*,\s*(?:(NULL|'(?:[^'\\]|\\.)*')\s*,\s*)?(\d+)\s*,\s*(NULL|'[^']*')\s*,\s*(NULL|'[^']*')\s*\)",
         re.DOTALL
     )
 
     stack_bonds = []
+    all_bonds = []
     for m in pattern.finditer(bonds_text):
         groups = m.groups()
-        b_id, stack_id, serial, date, op, recv, car, note, bond_link, is_missing, c_at, u_at = groups
+        b_id, stack_id, opt_type, serial, date, op, recv, car, note, bond_link, is_missing, c_at, u_at = groups
+        if opt_type is not None and opt_type not in ('receipt', 'disbursement'):
+            # Legacy format without 'type' column where opt_type was actually serial
+            # and next field was date: shift back
+            serial = opt_type
+
+        bond_data = {
+            'id': int(b_id),
+            'stack_id': int(stack_id),
+            'serial': int(serial) if str(serial).isdigit() else serial,
+            'op': op,
+            'recv': recv,
+            'note': note,
+            'is_missing': int(is_missing)
+        }
+        all_bonds.append(bond_data)
+
         if int(stack_id) == matched_stack['id']:
-            stack_bonds.append({
-                'id': int(b_id),
-                'serial': int(serial) if serial.isdigit() else serial,
-                'op': op,
-                'recv': recv,
-                'note': note,
-                'is_missing': int(is_missing)
-            })
+            stack_bonds.append(bond_data)
+
+    # Fallback: If no bonds were found by stack_id, match by serial range [start_serial .. end_serial]
+    if not stack_bonds and matched_stack.get('start_serial') and matched_stack.get('end_serial'):
+        start_s = matched_stack['start_serial']
+        end_s = matched_stack['end_serial']
+        for b in all_bonds:
+            if isinstance(b['serial'], int) and start_s <= b['serial'] <= end_s:
+                stack_bonds.append(b)
 
     stack_bonds.sort(key=lambda x: int(x['serial']) if str(x['serial']).isdigit() else x['serial'])
     return matched_stack, stack_bonds

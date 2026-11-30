@@ -81,20 +81,33 @@ class StackController extends Controller
     {
         $request->validate([
             'stack_name'   => 'required|string|max:255',
-            'start'        => 'required|numeric',
-            'end'          => 'required|numeric',
+            'start'        => 'required|integer|min:0',
+            'end'          => 'required|integer|gte:start',
         ]);
 
         try {
             return DB::transaction(function () use ($request) {
+                $start = (int) $request->start;
+                $end   = (int) $request->end;
+
                 $stack = Stack::create([
                     'stack_name'   => $request->stack_name,
-                    'start_serial' => $request->start,
-                    'end_serial'   => $request->end,
+                    'start_serial' => $start,
+                    'end_serial'   => $end,
                 ]);
 
-                Bond::whereBetween('bond_serial', [$request->start, $request->end])
-                    ->update(['stack_id' => $stack->id]);
+                $castType = DB::getDriverName() === 'sqlite' ? 'INTEGER' : 'UNSIGNED';
+
+                $query = Bond::whereNull('stack_id')
+                    ->whereRaw("CAST(bond_serial AS {$castType}) BETWEEN ? AND ?", [$start, $end]);
+
+                if ($castType === 'UNSIGNED') {
+                    $query->whereRaw("bond_serial REGEXP '^[0-9]+$'");
+                } else {
+                    $query->whereRaw("bond_serial GLOB '[0-9]*' AND bond_serial != ''");
+                }
+
+                $query->update(['stack_id' => $stack->id]);
 
                 return back()->with('success', 'تم إنشاء الدفتر وربط السندات بنجاح.');
             });

@@ -18,6 +18,8 @@ Route::post('/bonds/bulk-assign', [BondController::class, 'bulkAssign'])->name('
 Route::post('/bonds/bulk-action', [BondController::class, 'bulkAction'])->name('bonds.bulkAction');
 Route::get('/bonds/upload-images', [BondController::class, 'bulkUploadView'])->name('bonds.uploadImagesView');
 Route::post('/bonds/upload-images', [BondController::class, 'bulkUpload'])->name('bonds.bulkUpload');
+Route::get('/bonds/inspect', [BondController::class, 'inspect'])->name('bonds.inspect');
+Route::get('/bonds/inspect/lookup', [BondController::class, 'inspectLookup'])->name('bonds.inspectLookup');
 Route::post('/bonds/{bond}/detach', [BondController::class, 'detach'])->name('bonds.detach');
 Route::delete('/bonds/{bond}', [BondController::class, 'destroy'])->name('bonds.destroy');
 Route::get('/bonds/{bond}', [BondController::class, 'show'])->name('bonds.show');
