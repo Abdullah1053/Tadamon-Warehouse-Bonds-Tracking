@@ -35,4 +35,8 @@ return [
         ],
     ],
 
+    'mobile_sync' => [
+        'api_key' => env('MOBILE_SYNC_API_KEY'),
+    ],
+
 ];
