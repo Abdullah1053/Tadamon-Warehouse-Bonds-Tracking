@@ -2,12 +2,14 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Exports\AllStacksExport;
 use App\Http\Controllers\Controller;
 use App\Models\Bond;
 use App\Models\BondItem;
 use App\Models\Stack;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class MobileSyncController extends Controller
 {
@@ -123,5 +125,29 @@ class MobileSyncController extends Controller
             'bonds' => $bonds,
             'bond_items' => $bondItems,
         ], 200, [], JSON_UNESCAPED_UNICODE);
+    }
+
+    /**
+     * Export the date-ranked Excel report ('مجموع تقارير السندات.xlsx') for mobile offline caching.
+     */
+    public function exportExcel(): JsonResponse|BinaryFileResponse
+    {
+        @set_time_limit(300);
+        if (function_exists('ini_set')) {
+            @ini_set('memory_limit', '512M');
+        }
+
+        if (!Bond::exists()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'لا توجد سندات للتصدير.',
+            ], 404, [], JSON_UNESCAPED_UNICODE);
+        }
+
+        $tempFilePath = (new AllStacksExport())->exportToTempFile();
+
+        return response()->download($tempFilePath, 'مجموع تقارير السندات.xlsx', [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        ])->deleteFileAfterSend(true);
     }
 }

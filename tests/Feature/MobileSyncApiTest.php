@@ -174,4 +174,52 @@ class MobileSyncApiTest extends TestCase
         $this->getJson('/api/v1/sync/meta', ['X-API-KEY' => 'secret-sync-key'])->assertStatus(200);
         $this->getJson('/api/v1/sync/snapshot', ['X-API-KEY' => 'secret-sync-key'])->assertStatus(200);
     }
+
+    public function test_export_excel_endpoint_returns_xlsx_and_respects_api_key(): void
+    {
+        // Empty database returns 404 JSON
+        $this->getJson('/api/v1/sync/export-excel')
+            ->assertStatus(404)
+            ->assertJson([
+                'success' => false,
+                'message' => 'لا توجد سندات للتصدير.',
+            ]);
+
+        $stack = Stack::create([
+            'stack_name' => 'دفتر تصدير',
+            'start_serial' => 100,
+            'end_serial' => 150,
+        ]);
+
+        $bond = Bond::create([
+            'stack_id' => $stack->id,
+            'type' => Bond::TYPE_RECEIPT,
+            'bond_serial' => '00100',
+            'date' => '2026-02-01',
+            'operation_name' => 'جسر النصر',
+            'received_from' => 'مورد تجريبي',
+        ]);
+
+        BondItem::create([
+            'bond_id' => $bond->id,
+            'item_description' => 'اسمنت',
+            'quantity' => 10,
+        ]);
+
+        // Unauthenticated when API key is configured -> 401
+        config(['services.mobile_sync.api_key' => 'secret-sync-key']);
+        $this->getJson('/api/v1/sync/export-excel')->assertStatus(401);
+
+        // Authenticated -> 200 with .xlsx content type & non-empty PKZIP binary
+        $res = $this->get('/api/v1/sync/export-excel', ['X-API-KEY' => 'secret-sync-key']);
+        $res->assertStatus(200);
+        $this->assertStringContainsString(
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            (string) $res->headers->get('content-type')
+        );
+
+        $binary = $res->getFile() ? file_get_contents($res->getFile()->getPathname()) : $res->getContent();
+        $this->assertNotEmpty($binary);
+        $this->assertStringStartsWith('PK', $binary);
+    }
 }
